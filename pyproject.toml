@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quota-relay"
+description = "When Claude Code or Codex runs out of quota, the other one finishes the job."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [{ name = "Abtin Mahi" }]
+keywords = ["claude-code", "codex", "ai-agents", "cli", "git-worktree"]
+dynamic = ["version"]
+
+[project.scripts]
+quota-relay = "quota_relay:main"
+
+[project.urls]
+Homepage = "https://abtinezm.github.io/quota-relay/"
+Source = "https://github.com/abtinezm/quota-relay"
+
+[tool.setuptools]
+py-modules = ["quota_relay"]
+
+[tool.setuptools.dynamic]
+version = { attr = "quota_relay.__version__" }

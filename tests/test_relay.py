@@ -1,0 +1,252 @@
+"""End-to-end tests against fake `claude` and `codex` programs. No network, no quota used."""
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import quota_relay as qr  # noqa: E402
+
+# Messages copied from real runs of both CLIs.
+CLAUDE_LIMIT = "You've hit your session limit · resets 2:50am (Europe/Brussels)"
+CODEX_LIMIT = ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit "
+               "https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 27th, 2026 12:17 AM.")
+
+FAKE = r'''#!%(python)s
+import json, os, sys, time
+from pathlib import Path
+agent = Path(sys.argv[0]).name
+prompt = sys.stdin.read()
+box = Path(os.environ["FAKE_BOX"])
+with open(box / (agent + ".calls"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "cwd": os.getcwd(),
+                        "keys": sorted(k for k in os.environ if k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"))}) + "\n")
+mode = os.environ.get("FAKE_" + agent.upper(), "ok")
+def say(event): print(json.dumps(event), flush=True)
+def note(text):
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}} if agent == "claude"
+        else {"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+def end(text, status=None):
+    if agent == "claude":
+        say({"type": "result", "subtype": "success", "is_error": status is not None, "api_error_status": status, "result": text})
+    elif status is None: note(text); say({"type": "turn.completed"})
+    else: say({"type": "error", "message": text}); say({"type": "turn.failed", "error": {"message": text}})
+limit = %(claude)r if agent == "claude" else %(codex)r
+if mode == "quota": end(limit, 429); sys.exit(1)
+if mode == "partial":
+    Path("half.txt").write_text("half by " + agent); note("Parser done, tests are next."); end(limit, 429); sys.exit(1)
+if mode == "broken": end("Not logged in", 401); sys.exit(1)
+if mode == "crash": print("segfault", file=sys.stderr); sys.exit(3)
+if mode == "hang": Path(box / "pid").write_text(str(os.getpid())); time.sleep(60)
+if mode == "idle": end("Nothing to change."); sys.exit(0)
+if mode == "talk": end("I documented the usage limit page. You've hit your usage limit is its title."); 
+else: end("Done by " + agent)
+Path(agent + ".txt").write_text(agent)
+'''
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.box = Path(self.tmp.name).resolve()
+        self.repo, self.bin = self.box / "app", self.box / "bin"
+        self.repo.mkdir()
+        self.bin.mkdir()
+        for agent in ("claude", "codex"):
+            self.install(agent)
+        self.git("init", "-q")
+        (self.repo / "readme.txt").write_text("hello")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+
+    def install(self, agent):
+        path = self.bin / agent
+        path.write_text(FAKE % {"python": sys.executable, "claude": CLAUDE_LIMIT, "codex": CODEX_LIMIT}, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+    def git(self, *line):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *line], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True).stdout.strip()
+
+    def env(self, **fakes):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "GIT_"))}
+        env.update(PATH="%s:/usr/bin:/bin" % self.bin, FAKE_BOX=str(self.box), XDG_CACHE_HOME=str(self.box / "cache"),
+                   HOME=str(self.box), PYTHONIOENCODING="utf-8", ANTHROPIC_API_KEY="k1", OPENAI_API_KEY="k2")
+        env.update({"FAKE_" + k.upper(): v for k, v in fakes.items()})
+        return env
+
+    def relay(self, *line, cwd=None, **fakes):
+        done = subprocess.run([sys.executable, str(ROOT / "quota_relay.py"), *line], cwd=str(cwd or self.repo),
+                              env=self.env(**fakes), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        return done.returncode, done.stdout.decode("utf-8")
+
+    def calls(self, agent):
+        path = self.box / (agent + ".calls")
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+    def branches(self):
+        return self.git("branch", "--list", "relay/*", "--format=%(refname:short)").split()
+
+
+class Relaying(Case):
+    def test_first_agent_finishes_alone(self):
+        code, out = self.relay("Add a flag")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (1, 0))
+        self.assertEqual(self.git("show", self.branches()[0] + ":claude.txt"), "claude")
+
+    def test_codex_takes_over_from_claude(self):
+        code, out = self.relay("Add a flag", claude="quota")
+        self.assertEqual(code, 0, out)
+        self.assertIn("OUT OF QUOTA, back 2:50am (Europe/Brussels)", out)
+        self.assertIn("codex   takes over: Add a flag", out)
+        self.assertEqual(self.git("show", self.branches()[0] + ":codex.txt"), "codex")
+
+    def test_claude_takes_over_from_codex(self):
+        code, out = self.relay("--first", "codex", "Add a flag", codex="quota")
+        self.assertEqual(code, 0, out)
+        self.assertIn("OUT OF QUOTA, back Dec 27th, 2026 12:17 AM", out)
+        self.assertIn("claude  takes over", out)
+
+    def test_unfinished_work_and_notes_are_handed_over(self):
+        code, out = self.relay("Add a flag", claude="partial")
+        self.assertEqual(code, 0, out)
+        prompt = self.calls("codex")[0]["prompt"]
+        self.assertIn("ran out of quota", prompt)
+        self.assertIn("Parser done, tests are next.", prompt)
+        self.assertEqual(self.calls("claude")[0]["cwd"], self.calls("codex")[0]["cwd"])
+        files = self.git("ls-tree", "--name-only", self.branches()[0]).split()
+        self.assertEqual(files, ["codex.txt", "half.txt", "readme.txt"])
+
+    def test_parallel_tasks_stay_apart(self):
+        code, out = self.relay("--claude", "Task A", "--codex", "Task B")
+        self.assertEqual(code, 0, out)
+        a, b = self.branches()
+        self.assertEqual(self.git("ls-tree", "--name-only", a).split(), ["claude.txt", "readme.txt"])
+        self.assertEqual(self.git("ls-tree", "--name-only", b).split(), ["codex.txt", "readme.txt"])
+
+    def test_parallel_relay_runs_both_on_the_agent_left(self):
+        code, out = self.relay("--claude", "Task A", "--codex", "Task B", codex="quota")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls("claude")), 2)
+        self.assertEqual(len(self.branches()), 2)
+
+    def test_both_out_of_quota(self):
+        code, out = self.relay("Add a flag", claude="partial", codex="quota")
+        self.assertEqual(code, 75, out)
+        self.assertIn("claude is back 2:50am", out)
+        self.assertIn("codex is back Dec 27th", out)
+        kept = out.split("unfinished work kept in ")[1].splitlines()[0]
+        self.assertTrue((Path(kept) / "half.txt").exists())
+
+    def test_text_about_limits_is_not_a_limit(self):
+        for agent in ("claude", "codex"):
+            code, out = self.relay("--first", agent, "Document it", **{agent: "talk"})
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("OUT OF QUOTA", out)
+
+    def test_other_errors_are_not_relayed(self):
+        for mode, text in (("broken", "Not logged in"), ("crash", "segfault")):
+            code, out = self.relay("Add a flag", claude=mode)
+            self.assertEqual(code, 1, out)
+            self.assertIn(text, out)
+        self.assertEqual(self.calls("codex"), [])
+
+
+class Safety(Case):
+    def test_checkout_is_untouched(self):
+        (self.repo / "wip.txt").write_text("mine")
+        head, status = self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")
+        code, out = self.relay("--claude", "A", "--codex", "B")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, status))
+        self.assertIn("not visible to the agents", out)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_api_keys_are_withheld_unless_asked(self):
+        self.relay("A")
+        self.relay("A", "--keep-api-keys")
+        self.assertEqual([c["keys"] for c in self.calls("claude")], [[], ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]])
+
+    def test_permissions_are_narrow_by_default(self):
+        self.relay("--claude", "secret A", "--codex", "secret B")
+        claude, codex = self.calls("claude")[0]["argv"], self.calls("codex")[0]["argv"]
+        self.assertNotIn("--allowedTools", claude)
+        self.assertEqual(claude[claude.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(codex[codex.index("--sandbox") + 1], "workspace-write")
+        self.assertFalse([x for x in claude + codex if "dangerously" in x or "secret" in x])
+        self.relay("A", "--allow", "Bash(npm test:*)")
+        last = self.calls("claude")[-1]["argv"]
+        self.assertEqual(last[last.index("--allowedTools") + 1], "Bash(npm test:*)")
+
+    def test_timeout_kills_the_agent_and_keeps_the_work(self):
+        code, out = self.relay("A", "--timeout", "0.03", claude="hang")
+        self.assertEqual(code, 1, out)
+        self.assertIn("No result after", out)
+        self.assert_dead()
+
+    def test_ctrl_c_kills_the_agent(self):
+        run = subprocess.Popen([sys.executable, str(ROOT / "quota_relay.py"), "A"], cwd=str(self.repo),
+                               env=self.env(claude="hang"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if (self.box / "pid").exists() and (self.box / "pid").read_text():
+                break
+            time.sleep(0.1)
+        run.send_signal(signal.SIGINT)
+        out = run.communicate(timeout=30)[0].decode("utf-8")
+        self.assertEqual(run.returncode, 130, out)
+        self.assertIn("unfinished work kept in", out)
+        self.assert_dead()
+
+    def assert_dead(self):
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.box / "pid").read_text()), 0)
+
+
+class Edges(Case):
+    def test_no_change_leaves_no_branch(self):
+        code, out = self.relay("Look around", claude="idle")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no file changed", out)
+        self.assertEqual(self.branches(), [])
+
+    def test_missing_agent(self):
+        (self.bin / "claude").unlink()
+        code, out = self.relay("A")
+        self.assertEqual(code, 0, out)
+        self.assertIn("claude is not installed", out)
+        (self.bin / "codex").unlink()
+        self.assertEqual(self.relay("A")[0], 2)
+
+    def test_outside_a_repository(self):
+        code, out = self.relay("A", cwd=self.box)
+        self.assertEqual(code, 2)
+        self.assertIn("inside a Git repository", out)
+
+    def test_brief_reaches_both(self):
+        (self.box / "brief.md").write_text("Use tabs.")
+        self.relay("--claude", "A", "--codex", "B", "--brief", str(self.box / "brief.md"))
+        for agent in ("claude", "codex"):
+            self.assertIn("Use tabs.", self.calls(agent)[0]["prompt"])
+
+    def test_bad_usage(self):
+        self.assertEqual(self.relay()[0], 2)
+        self.assertEqual(self.relay("A", "--claude", "B")[0], 2)
+
+    def test_dry_run_starts_nothing(self):
+        code, out = self.relay("A", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("claude -p", out)
+        self.assertEqual((self.calls("claude"), self.branches()), ([], []))
+
+
+if __name__ == "__main__":
+    unittest.main()
