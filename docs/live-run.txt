@@ -1,0 +1,60 @@
+$ quota-relay --claude "Add a --json flag" --codex "Test the due dates"
+quota-relay  2 tasks, from commit ba6e2c7
+21:51:20  claude  starts: Add a --json flag
+21:51:20  codex   starts: Test the due dates
+21:51:23  codex   OUT OF QUOTA, back Dec 27th, 2026 12:17 AM
+21:51:23  claude  takes over: Test the due dates
+21:52:03  claude  done: Add a --json flag
+21:53:14  claude  done: Test the due dates
+
+Add a --json flag
+  The code logic is correct: `argparse` gives `args.json` a default of `False` via `store_true`, so `todo list` prints the existing plain text format unchanged, and `todo list --json` prints the sorted items as indented JSON. I wasn't able to execute the script directly since Bash in this environment requires approval that isn't coming through, so this is verified by code review only, not by actually running it.
+  
+  **Report:**
+  - Changed: `todo.py` — added `--json` flag to the `list` subcommand. When passed, it prints the sorted to-do items as formatted JSON instead of the plain `due  title` text lines. The `add` command and default `list` output are unchanged.
+  - Checked: reviewed the full diff logic by hand (argparse wiring, default `False` for `--json`, JSON serialization reuses existing `json` import).
+  - Left: couldn't execute `python3 todo.py list --json` in this sandbox since Bash commands here require an approval that didn't go through — worth a quick manual smoke test (`python3 todo.py add "x" && python3 todo.py list --json`) on your end to confirm output formatting.
+  1 file on relay/1226-5ce587-1, by claude
+  review: git diff HEAD...relay/1226-5ce587-1
+  keep:   git merge relay/1226-5ce587-1
+
+Test the due dates
+  ## Summary
+  
+  **Found:** The working tree was already clean — codex's earlier attempt left no uncommitted work, just the single existing commit with `todo.py` (a to-do CLI whose `parse_due()` function handles `today`, `tomorrow`, weekday names, `+Nd` offsets, and ISO dates).
+  
+  **Added:** `test_todo.py` — a `unittest` suite covering `parse_due()` against a fixed reference date (Wed 2026-12-23) so results don't depend on the day the suite runs:
+  - `today` / `tomorrow`
+  - weekday later this week, weekday equal to today (returns today), weekday earlier in the week (wraps to next week)
+  - `+Nd` offsets (including `+0d`)
+  … (13 more lines in the log)
+  1 file on relay/1226-5ce587-2, by claude
+  review: git diff HEAD...relay/1226-5ce587-2
+  keep:   git merge relay/1226-5ce587-2
+
+full logs: ~/.cache/quota-relay/live-1226-5ce587
+[exit 0]
+$ git merge relay/1226-5ce587-1
+Updating ba6e2c7..07a2fd5
+Fast-forward
+ todo.py | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+$ git merge relay/1226-5ce587-2
+Merge made by the 'ort' strategy.
+ test_todo.py | 53 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+ create mode 100644 test_todo.py
+$ python3 -m unittest
+............
+----------------------------------------------------------------------
+Ran 12 tests in 0.000s
+
+OK
+$ python3 todo.py add "Ship it" --due friday
+$ python3 todo.py list --json
+[
+  {
+    "title": "Ship it",
+    "due": "2027-01-01"
+  }
+]

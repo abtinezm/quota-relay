@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>quota-relay: one quits, the other finishes</title>
+<meta name="description" content="When Claude Code or Codex runs out of quota, quota-relay hands the job to the other one. Free, open source, runs on the plans you already have.">
+<meta name="author" content="Abtin Mahi">
+<meta name="theme-color" content="#F6EEDF">
+<link rel="canonical" href="https://abtinezm.github.io/quota-relay/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://abtinezm.github.io/quota-relay/">
+<meta property="og:title" content="One quits. The other finishes.">
+<meta property="og:description" content="When Claude Code or Codex runs out of quota, quota-relay hands the job to the other one.">
+<meta property="og:image" content="https://abtinezm.github.io/quota-relay/social.png">
+<meta property="og:image:alt" content="One quits. The other finishes. quota-relay, for Claude Code and Codex.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F6EEDF'/%3E%3Ccircle cx='12' cy='16' r='9' fill='%23FF7A3D'/%3E%3Ccircle cx='20' cy='16' r='9' fill='%2312805F' style='mix-blend-mode:multiply'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/caprasimo.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Caprasimo;src:url(fonts/caprasimo.woff2) format("woff2");font-display:swap}
+@font-face{font-family:Bricolage;font-weight:400;src:url(fonts/bricolage-400.woff2) format("woff2");font-display:swap}
+@font-face{font-family:Bricolage;font-weight:700;src:url(fonts/bricolage-700.woff2) format("woff2");font-display:swap}
+@font-face{font-family:JetBrains;src:url(fonts/jetbrains-mono.woff2) format("woff2");font-display:swap}
+:root{--paper:#F6EEDF;--orange:#FF7A3D;--green:#12805F;--ink:#0B5A43;--dark:#0B2A1F;color-scheme:light}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--dark);font:400 19px/1.5 Bricolage,sans-serif;overflow-x:hidden}
+h1,h2,h3,p,figure,dl,dd,pre{margin:0}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:2px}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid var(--dark);outline-offset:4px}
+code,pre,.mono{font-family:JetBrains,ui-monospace,monospace;font-variant-ligatures:none}
+.wrap{width:min(1240px,100% - 48px);margin-inline:auto}
+h1,h2{font-family:Caprasimo,serif;font-weight:400;color:var(--ink);line-height:1;letter-spacing:-.012em;text-wrap:balance}
+h2{font-size:clamp(38px,5vw,68px)}
+.hl{background:var(--orange);color:var(--dark);padding:0 .12em .06em;margin-left:-.06em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+
+/* the two inks: real dots, no gradient */
+.dots{position:absolute;border-radius:50%;pointer-events:none;mix-blend-mode:multiply;z-index:0}
+.dots.o{background:radial-gradient(circle,var(--orange) 0 3.6px,transparent 4.1px) 0 0/10px 10px}
+.dots.g{background:radial-gradient(circle,var(--green) 0 3px,transparent 3.5px) 0 0/10px 10px}
+
+.one{width:600px;height:600px;right:max(-260px,calc(50% - 860px));top:104px}
+.two{width:400px;height:400px;right:36%;bottom:-190px}
+.three{width:360px;height:360px;right:-90px;top:-120px}
+.four{width:420px;height:420px;left:-150px;bottom:-250px}
+
+header{position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;padding:24px 0}
+.logo{font-family:Caprasimo,serif;font-size:27px;line-height:1;text-decoration:none;color:var(--green)}
+.logo b{font-weight:400;color:#C8420A}
+nav{display:flex;gap:28px;font-weight:700}
+nav a{text-decoration:none;padding:10px 0}nav a:hover{text-decoration:underline}
+
+.hero{position:relative;overflow:hidden;overflow:clip}
+.hero .grid{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:clamp(40px,7vw,110px);align-items:center;padding:clamp(20px,3vw,44px) 0 96px}
+h1{font-size:clamp(56px,8.3vw,122px);text-shadow:.03em .03em 0 var(--orange)}
+h1 span{display:block}
+h1 .fin{color:var(--orange);text-shadow:none;-webkit-text-stroke:.03em var(--ink);paint-order:stroke fill;filter:drop-shadow(.03em .03em 0 var(--ink))}
+.lead{max-width:33em;font-size:21px;margin:34px 0 30px}
+.slip{display:flex;align-items:stretch;width:fit-content;max-width:100%;background:var(--paper);border:2px solid var(--ink);box-shadow:7px 7px 0 var(--green)}
+.slip code{padding:16px 18px;font-size:15.5px;overflow-x:auto;white-space:nowrap}
+.slip button{flex:none;min-width:88px;background:var(--orange);color:var(--dark);font-weight:700;border-left:2px solid var(--ink);padding:0 18px}
+.slip button:hover{background:var(--ink);color:var(--paper)}
+.nb{white-space:nowrap}
+.under{margin-top:26px;font-size:17px}
+.film{position:relative;width:min(350px,32vw,calc((100svh - 150px)*.5625));min-width:270px}
+.film button{display:block;position:relative;width:100%;aspect-ratio:9/16;border:2px solid var(--ink);box-shadow:12px 12px 0 var(--green);background:var(--paper)}
+.film video{display:block;width:100%;height:100%;object-fit:cover}
+.film span{position:absolute;left:50%;bottom:20px;transform:translateX(-50%) rotate(-2deg);background:var(--dark);color:var(--paper);font-weight:700;font-size:16px;line-height:1;padding:13px 18px;white-space:nowrap}
+.film span[hidden]{display:none}
+.film figcaption{margin:26px 0 0 -6px;padding:2px 6px;width:fit-content;background:var(--paper);font-size:15px}
+
+.run{position:relative;background:var(--dark);color:var(--paper);padding:104px 0 96px}
+.run h2{color:var(--paper)}
+.run .intro{display:flex;justify-content:space-between;align-items:end;gap:40px;margin-bottom:64px}
+.run .intro p{max-width:31em}
+.chart{--w:114;position:relative}
+.lane{position:relative;margin-bottom:26px}
+.lane .who{font-weight:700;margin-bottom:8px;display:flex;gap:.6em}
+.lane .who i{font-style:normal;font-weight:400;opacity:.8}
+.track{position:relative;height:66px;border-bottom:1px solid #ffffff38}
+.bar{position:absolute;top:0;bottom:0;left:calc(var(--a)/var(--w)*100%);width:calc((var(--b) - var(--a))/var(--w)*100%);clip-path:inset(0 calc(100% - var(--p,1)*100%) 0 0)}
+.bar.claude{background:var(--orange)}
+.bar.codex{background:#3DBE93}
+.txt{position:absolute;top:0;bottom:0;display:flex;align-items:center;font-size:16px;white-space:nowrap;padding:0 16px;color:var(--dark)}
+.quota .txt{left:calc(3/var(--w)*100%);color:var(--paper);gap:14px;padding-left:14px}
+.quota .txt b{background:var(--paper);color:var(--dark);padding:7px 11px;font-weight:400}
+.baton{position:absolute;left:calc(3/var(--w)*100%);width:3px;margin-left:-3px;background:var(--paper);top:100%;height:calc(100% + 26px);transform:scaleY(var(--p,1));transform-origin:top;z-index:1}
+.taken .who{padding-left:calc(3/var(--w)*100% + 12px)}
+.axis{display:flex;justify-content:space-between;font-size:14px;margin-top:-6px}
+.run .foot{display:flex;gap:16px 34px;align-items:center;flex-wrap:wrap;margin-top:44px}
+.replay{border:2px solid var(--paper);padding:12px 20px;font-weight:700}
+.replay:hover{background:var(--paper);color:var(--dark)}
+.run :focus-visible{outline-color:var(--orange)}
+
+.start{position:relative;padding:110px 0;overflow:hidden}
+.start .wrap{position:relative;z-index:1}
+.start h2{margin-bottom:56px}
+.cmd{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:14px 60px;padding:30px 0;border-top:2px solid var(--ink);align-items:start}
+.cmd:last-child{border-bottom:2px solid var(--ink)}
+.cmd h3{font-size:23px;line-height:1.2;margin-bottom:6px}
+.cmd p{font-size:18px}
+.cmd pre{background:var(--paper);border:2px solid var(--ink);padding:18px 20px;font-size:16px;line-height:1.65;overflow-x:auto}
+
+.repo{background:var(--orange);padding:104px 0}
+.repo h2{color:var(--dark);max-width:12em}
+.repo .cols{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:60px}
+.repo dl>div{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,5fr);gap:8px 32px;padding:20px 0;border-top:2px solid var(--dark)}
+.repo dl>div:last-child{border-bottom:2px solid var(--dark)}
+.repo dt{font-weight:700}
+
+.limits{position:relative;padding:104px 0;overflow:hidden}
+.limits .wrap{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:60px}
+.limits p+p{margin-top:20px}
+.limits p{max-width:38em}
+footer{border-top:2px solid var(--ink);padding:34px 0 44px;font-size:16px}
+footer .wrap{display:flex;justify-content:space-between;gap:14px 40px;flex-wrap:wrap}
+
+@media(max-width:1000px){.two,.three,.four{display:none}.repo .cols,.limits .wrap{grid-template-columns:1fr;gap:40px}.run .intro{display:block}.run .intro p{margin-top:22px}.cmd{grid-template-columns:1fr}}
+@media(max-width:760px){
+ body{font-size:18px}.wrap{width:calc(100% - 40px)}nav{gap:20px}nav a:first-child{display:none}
+ .one{width:460px;height:460px;top:auto;bottom:150px;right:-190px}
+ .hero .grid{grid-template-columns:minmax(0,1fr);padding:14px 0 72px;gap:52px}h1{font-size:clamp(54px,17.4vw,104px)}.lead{font-size:19px;margin:26px 0}
+ .slip{width:100%}.slip code{flex:1;font-size:14px;padding:16px 14px}.film{width:min(80%,330px);margin-inline:auto}
+ .run,.repo,.limits,.start{padding:72px 0}.run .intro{margin-bottom:44px}.track{height:56px}.txt{font-size:14px;padding:0 10px;white-space:normal;line-height:1.2}.quota .txt{gap:8px;padding-left:8px}.quota .txt b{padding:5px 8px}
+ .lane .who{font-size:16px}.repo dl>div{grid-template-columns:1fr}.cmd pre{font-size:14px;padding:16px 14px}.start h2{margin-bottom:36px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="hero" id="top">
+ <div class="dots o one"></div>
+ <div class="dots g two"></div>
+ <div class="wrap">
+  <header><a class="logo" href="#top"><b>quota</b> relay</a>
+   <nav aria-label="Main"><a href="#run">A real run</a><a href="#start">Start</a><a href="https://github.com/abtinezm/quota-relay">GitHub</a></nav></header>
+  <main class="grid">
+   <div>
+    <h1><span>One quits.</span><span>The other</span><span class="fin">finishes.</span></h1>
+    <p class="lead">Claude Code and Codex each have their own quota. When one runs out, <span class="nb">quota-relay</span> hands its job to the other, along with everything it had already written.</p>
+    <div class="slip"><code id="install">pipx install git+https://github.com/abtinezm/quota-relay</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
+    <p class="under">Free and open source. It uses the plans you already pay for.</p>
+   </div>
+   <figure class="film"><button type="button" id="film" aria-label="Watch the 25-second film with sound"><video id="video" src="film.mp4" poster="film.jpg" muted loop playsinline disablepictureinpicture preload="metadata"></video><span id="label">Tap for sound</span></button>
+    <figcaption>A real run, filmed with <a href="https://abtinezm.github.io/democut/">DemoCut</a>. AI voice-over.</figcaption></figure>
+  </main>
+ </div>
+</div>
+
+<section class="run" id="run" aria-labelledby="run-title"><div class="wrap">
+ <div class="intro"><h2 id="run-title">Codex lasted<br>three seconds.</h2>
+  <p>This is a real session, drawn to scale. Two jobs start together, Codex is already at its limit, and Claude Code takes the second job in the same second.</p></div>
+ <div class="chart" id="chart" role="img" aria-label="Timeline of 114 seconds. Claude Code adds a JSON flag from 0 to 43 seconds. Codex starts the date tests and runs out of quota at 3 seconds. Claude Code takes the date tests over at 3 seconds and finishes at 114 seconds.">
+  <div class="lane"><div class="who">Claude Code <i>its own job</i></div><div class="track"><div class="bar claude" data-a="0" data-b="43" style="--a:0;--b:43"><div class="txt mono">Add a --json flag</div></div></div></div>
+  <div class="lane quota"><div class="who">Codex</div><div class="track"><div class="bar codex" data-a="0" data-b="3" style="--a:0;--b:3"></div><div class="txt mono" id="out"><b>OUT OF QUOTA</b></div><div class="baton" id="baton"></div></div></div>
+  <div class="lane taken"><div class="who">Claude Code <i>the job Codex dropped</i></div><div class="track"><div class="bar claude" data-a="3" data-b="114" style="--a:3;--b:114"><div class="txt mono">Test the due dates</div></div></div></div>
+  <div class="axis mono"><span>0 s</span><span id="clock">114 s</span></div>
+ </div>
+ <div class="foot"><button type="button" class="replay" id="replay">Replay</button><span>Both branches merged, 12 tests pass. <a href="live-run.txt">Read the full output</a></span></div>
+</div></section>
+
+<section class="start" id="start" aria-labelledby="start-title">
+ <div class="dots o three"></div>
+ <div class="wrap"><h2 id="start-title">Start with <span class="hl">one task</span></h2>
+ <div class="cmd"><div><h3>One task</h3><p>Claude Code starts. If it runs out, Codex carries on in the same folder. Add <code>--first codex</code> to swap them.</p></div><pre>quota-relay "Fix the failing date tests"</pre></div>
+ <div class="cmd"><div><h3>Two tasks at once</h3><p>Each agent gets its own copy of the project, so they can't overwrite each other.</p></div><pre>quota-relay --claude "Add a --json flag" \
+            --codex "Test the due dates"</pre></div>
+ <div class="cmd"><div><h3>Let Claude run your tests</h3><p>By default Claude Code edits files but runs only what your own settings allow. Name the command it may use.</p></div><pre>quota-relay "Fix the failing date tests" \
+            --allow "Bash(npm test:*)"</pre></div>
+ </div></section>
+
+<section class="repo" aria-labelledby="repo-title"><div class="wrap cols"><h2 id="repo-title">Your files stay where you left them</h2>
+ <dl>
+  <div><dt>Separate branches</dt><dd>Agents work in a Git worktree outside your checkout. You read the branch, then you merge it.</dd></div>
+  <div><dt>Nothing is pushed</dt><dd>quota-relay never pushes and never merges.</dd></div>
+  <div><dt>No surprise bill</dt><dd>Anthropic and OpenAI API keys are withheld from the agents, so they use your subscriptions.</dd></div>
+  <div><dt>Work is kept</dt><dd>If a task fails or both agents run out, the unfinished files stay on disk and you get the path.</dd></div>
+  <div><dt>Small enough to read</dt><dd>One Python file, no dependencies.</dd></div>
+ </dl></div></section>
+
+<section class="limits" aria-labelledby="limits-title">
+ <div class="dots g four"></div>
+ <div class="wrap"><h2 id="limits-title">What it can't do</h2><div>
+ <p><b>Create quota.</b> When both agents are out, it stops and tells you when each one is back.</p>
+ <p><b>See what Git doesn't.</b> Agents start from your last commit. Uncommitted changes, <code>.env</code> files and <code>node_modules</code> are not in their copy.</p>
+ <p><b>Run on Windows.</b> macOS and Linux for now, or WSL.</p>
+ <p><b>Promise the reverse trip.</b> Codex to Claude Code was tested on a live limit. Claude Code to Codex is tested against its real error message, not yet on a live one.</p>
+ </div></div></section>
+
+<footer><div class="wrap"><span>Built by Abtin Mahi. MIT license.</span><span>Not affiliated with Anthropic or OpenAI.</span><a href="fonts/LICENSES.txt">Font licenses</a></div></footer>
+<script>
+const $=id=>document.getElementById(id),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+$('copy').onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText($('install').textContent)}catch{ok=false;getSelection().selectAllChildren($('install'))}$('copy').textContent=ok?'Copied':'Press ⌘C';setTimeout(()=>$('copy').textContent='Copy',1800)};
+const v=$('video'),label=$('label');let heard=false;
+function state(){const on=!v.paused;label.hidden=heard&&on;label.textContent=heard?'Play':'Tap for sound';$('film').setAttribute('aria-label',heard&&on?'Pause the film':'Watch the 25-second film with sound')}
+$('film').onclick=()=>{if(!heard){heard=true;v.muted=false;v.loop=false;v.currentTime=0;v.play().then(state,state)}else v.paused?v.play():v.pause()};
+v.onplay=v.onpause=v.onended=state;
+new IntersectionObserver(([e])=>{if(!heard&&!still)e.isIntersecting?v.play().catch(()=>{}):v.pause();else if(!e.isIntersecting)v.pause()}).observe(v);
+const bars=[...document.querySelectorAll('.bar')];let frame;
+function draw(t){for(const b of bars){const s=+b.dataset.a,e=+b.dataset.b;b.style.setProperty('--p',Math.min(1,Math.max(0,(t-s)/(e-s))))}$('out').style.visibility=t>=3?'':'hidden';$('baton').style.setProperty('--p',t>=3?1:0);$('clock').textContent=Math.round(t)+' s'}
+/* the first 3 seconds play slowly, the rest is sped up */
+function play(){cancelAnimationFrame(frame);const start=performance.now();(function tick(now){const s=Math.max(0,now-start)/1000,t=s<1.2?s*2.5:s<2?3:3+(s-2)*37;draw(Math.min(114,t));if(t<114)frame=requestAnimationFrame(tick)})(start)}
+$('replay').onclick=play;
+if(!still){const o=new IntersectionObserver(([e])=>{if(e.isIntersecting){o.disconnect();play()}},{threshold:.5});o.observe($('chart'))}
+</script>
+</body>
+</html>
