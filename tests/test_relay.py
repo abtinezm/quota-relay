@@ -272,6 +272,7 @@ class Safety(Case):
         out = self.relay("A")[1]
         logs = Path(out.split("full logs: ")[1].strip())
         self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(logs.parent.stat().st_mode), 0o700)
 
     def assert_dead(self):
         with self.assertRaises(ProcessLookupError):
@@ -410,6 +411,29 @@ class LiveSession(AppCase):
         self.fire("codex", error=CODEX_LIMIT.replace("27th", "28th"))  # same words, next limit
         self.assertEqual(len(self.jobs()), 2)
 
+    def test_a_dead_relay_is_not_running_forever(self):
+        self.fire("claude")
+        job = self.jobs()[0]
+        path = self.box / "cache" / "quota-relay" / "jobs" / (job["id"] + ".json")
+        path.write_text(json.dumps(dict(job, state="running", pid=os.getpid(), started=time.time() - 4 * 3600)))
+        self.assertIn("claude to codex  failed", self.relay("status")[1])
+
+    def test_a_lost_result_is_explained(self):
+        self.fire("claude")
+        job = self.jobs()[0]
+        path = self.box / "cache" / "quota-relay" / "jobs" / (job["id"] + ".json")
+        path.write_text(json.dumps(dict(job, commit="0" * 40)))
+        code, out = self.relay("apply", job["id"])
+        self.assertEqual(code, 2, out)
+        self.assertIn("no longer in", out)
+
+    def test_works_from_a_folder_inside_the_project(self):
+        (self.repo / "src dir").mkdir()
+        (self.repo / "src dir" / "a.txt").write_text("a")
+        self.fire("claude", cwd=str(self.repo / "src dir"))
+        job = self.jobs()[0]
+        self.assertEqual(self.git("show", job["branch"] + ":src dir/a.txt"), "a")
+
     def test_what_must_not_start_a_relay(self):
         self.fire("claude", error="server_error")
         self.fire("claude", last_assistant_message="API Error: Overloaded")
@@ -484,6 +508,15 @@ class Connecting(AppCase):
         self.assertEqual(self.relay("uninstall")[0], 0)
         self.assertEqual(json.loads(settings.read_text()), start)
         self.assertEqual(json.loads(hooks.read_text()), {})
+
+    def test_settings_behind_a_symlink(self):
+        real = self.box / "dotfiles.json"
+        real.write_text('{"model": "opus"}')
+        (self.box / ".claude").mkdir()
+        (self.box / ".claude" / "settings.json").symlink_to(real)
+        self.assertEqual(self.relay("install")[0], 0)
+        self.assertTrue((self.box / ".claude" / "settings.json").is_symlink())
+        self.assertIn("StopFailure", real.read_text())
 
     def test_broken_settings_are_not_overwritten(self):
         settings = self.box / ".claude" / "settings.json"

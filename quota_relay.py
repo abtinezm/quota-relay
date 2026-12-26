@@ -70,7 +70,10 @@ def find(agent):
 
 
 def cache_dir():
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "quota-relay"
+    path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "quota-relay"
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)  # mkdir(parents=True) would leave it readable by other accounts
+    return path
 
 
 class Problem(Exception):
@@ -637,7 +640,12 @@ def read_job(name):
     raise Problem("no relay called %s. See `quota-relay status`." % name)
 
 
+LONGEST = 3 * 3600  # two attempts of 30 minutes and a margin: past this, the pid is someone else's
+
+
 def alive(job):
+    if job["state"] == "running" and time.time() - job["started"] > LONGEST:
+        job.update(state="failed", text="The relay never finished. Unfinished work, if any: %s" % job.get("path", "unknown"))
     if job["state"] == "running" and job.get("pid"):
         try:
             os.kill(job["pid"], 0)
@@ -659,6 +667,7 @@ def start_job(folder, source, prompt, notes="", back="", key="", to=None):
             os.close(os.open(str(jobs_dir() / (key + ".lock")), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         except FileExistsError:
             return None
+    # Taken now, in the hook: a moment later the user may already be editing again.
     job = {"id": "%s-%s" % (time.strftime("%m%d"), secrets.token_hex(3)), "state": "running", "started": time.time(),
            "repo": top, "base": snapshot(top), "from": source, "to": to or OTHER[source], "prompt": prompt,
            "notes": notes, "back": back}
@@ -795,7 +804,10 @@ def apply(name):
     job = read_job(name)
     if job["state"] != "done" or not job.get("commit"):
         raise Problem("relay %s has nothing to apply (%s)." % (name, job["state"]))
-    patch = subprocess.run(["git", "-C", job["repo"], "diff", "--binary", job["base"], job["commit"]], stdout=subprocess.PIPE, check=True).stdout
+    made = subprocess.run(["git", "-C", job["repo"], "diff", "--binary", job["base"], job["commit"]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if made.returncode:
+        raise Problem("the result of relay %s is no longer in %s." % (name, job["repo"]))
+    patch = made.stdout
     done = subprocess.run(["git", "-C", job["repo"], "apply", "-"], input=patch, stderr=subprocess.PIPE)
     if done.returncode:
         raise Problem("your files changed since the handoff, so nothing was applied. The result is on branch %s.\n%s"
@@ -893,7 +905,7 @@ def cmd_mcp(argv):
 
 def edit_json(path, change):
     """Change a settings file, keeping everything else in it and a copy of the original."""
-    path = Path(path)
+    path = Path(os.path.realpath(path))  # through a dotfiles symlink, to the real file
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     try:
         data = json.loads(old) if old.strip() else {}
@@ -910,7 +922,7 @@ def edit_json(path, change):
     fresh.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if path.exists():
         shutil.copymode(path, fresh)
-    os.replace(fresh, os.path.realpath(path))
+    os.replace(fresh, path)
 
 
 def set_hook(data, event, matcher, line):
@@ -922,7 +934,7 @@ def set_hook(data, event, matcher, line):
         if others:
             left.append(dict(group, hooks=others))
     if line:
-        left.append(dict({"matcher": matcher} if matcher else {}, hooks=[{"type": "command", "command": line, "timeout": 30}]))
+        left.append(dict({"matcher": matcher} if matcher else {}, hooks=[{"type": "command", "command": line, "timeout": 120}]))
     if left:
         data.setdefault("hooks", {})[event] = left
     elif event in (data.get("hooks") or {}):
@@ -968,6 +980,8 @@ def wire(on):
                 del data["mcpServers"]
         edit_json(desktop, change)
         print("%-7s %s" % ("Claude app", "connected" if on else "disconnected"))
+    elif on:
+        print("Claude app not found, its Chat tab was skipped")
 
 
 def cmd_install(argv):
