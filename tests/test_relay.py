@@ -23,6 +23,17 @@ FAKE = r'''#!%(python)s
 import json, os, sys, time
 from pathlib import Path
 agent = Path(sys.argv[0]).name
+if sys.argv[1:2] == ["app-server"]:
+    meter = os.environ.get("FAKE_METER")
+    if not meter: sys.exit(1)
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("id") == 1: print(json.dumps({"id": 1, "result": {}}), flush=True)
+        if m.get("id") == 2: print(json.dumps({"id": 2, "result": json.loads(meter)}), flush=True)
+    sys.exit(0)
+if sys.argv[1:2] == ["mcp"]:
+    with open(Path(os.environ["FAKE_BOX"]) / (agent + ".mcp"), "a") as f: f.write(json.dumps(sys.argv[2:]) + "\n")
+    sys.exit(0)
 prompt = sys.stdin.read()
 box = Path(os.environ["FAKE_BOX"])
 with open(box / (agent + ".calls"), "a") as f:
@@ -265,6 +276,221 @@ class Safety(Case):
     def assert_dead(self):
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.box / "pid").read_text()), 0)
+
+
+def meter(used, back):
+    return json.dumps({"ordinaryUsageAllowed": used < 100, "rateLimits": {
+        "primary": {"usedPercent": used, "resetsAt": back}, "secondary": {"usedPercent": 5, "resetsAt": back + 9999}}})
+
+
+class Detecting(Case):
+    def refuse(self, back, stamp="2026-12-26T13:49:39.384Z", then=None):
+        """The line Claude Code really writes when it refuses to go on."""
+        folder = self.box / ".claude" / "projects" / "p"
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = [{"type": "assistant", "timestamp": stamp, "isApiErrorMessage": True, "error": "rate_limit",
+                  "quotaLimits": {"status": "rejected", "resetsAt": back}, "message": {"role": "assistant", "content": []}}]
+        if then:
+            lines.append({"type": "assistant", "timestamp": then, "message": {"role": "assistant", "content": []}})
+        (folder / "s.jsonl").write_text("\n".join(map(json.dumps, lines)) + "\n")
+
+    def test_status_reads_both(self):
+        self.refuse(time.time() + 3600)
+        code, out = self.relay("status", meter=meter(41, 2e9))
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"claude +out of quota, back ")
+        self.assertRegex(out, r"codex +ready, 41% used")
+
+    def test_an_old_refusal_does_not_count(self):
+        self.refuse(time.time() - 60)
+        self.assertRegex(self.relay("status")[1], r"claude +ready")
+        self.refuse(time.time() + 3600, then="2026-12-26T14:00:00.000Z")  # it answered since: a plan upgrade, say
+        self.assertRegex(self.relay("status")[1], r"claude +ready")
+
+    def test_an_agent_known_to_be_out_is_not_started(self):
+        code, out = self.relay("--first", "codex", "A", meter=meter(100, 2e9))
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(self.calls("codex")), len(self.calls("claude"))), (0, 1))
+        self.refuse(time.time() + 3600)
+        code, out = self.relay("A", meter=meter(100, 2e9))
+        self.assertEqual(code, 75, out)
+        self.assertEqual(len(self.calls("claude")), 1)
+
+    def test_agents_are_found_without_a_path(self):
+        spot = self.box / ".local" / "bin"
+        spot.mkdir(parents=True)
+        (self.bin / "claude").rename(spot / "claude")
+        self.assertRegex(self.relay("status")[1], r"claude +ready")
+
+
+class AppCase(Case):
+
+    def session(self, agent, asked="Add a --json flag"):
+        path = self.box / (agent + "-session.jsonl")
+        if agent == "claude":
+            lines = [{"type": "user", "message": {"role": "user", "content": asked}},
+                     {"type": "user", "isMeta": True, "message": {"role": "user", "content": "INJECTED"}},
+                     {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Parser done."}]}}]
+        else:
+            def say(role, kind, text):
+                return {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}}
+            lines = [{"type": "session_meta", "payload": {"originator": "Codex Desktop"}},
+                     say("user", "input_text", "<environment_context>INJECTED</environment_context>"),
+                     say("user", "input_text", asked), say("assistant", "output_text", "Parser done.")]
+        path.write_text("\n".join(map(json.dumps, lines)) + "\n")
+        return path
+
+    def fire(self, agent, extra=None, fakes=None, **change):
+        data = {"session_id": "s1", "transcript_path": str(self.session(agent)), "cwd": str(self.repo)}
+        data.update({"error": "rate_limit", "last_assistant_message": CLAUDE_LIMIT} if agent == "claude"
+                    else {"status": "failed", "error": CODEX_LIMIT})
+        data.update(change)
+        env = dict(self.env(**(fakes or {})), **(extra or {}))
+        env["PATH"] = "%s:%s" % (self.quiet(), env["PATH"])
+        if "CLAUDE_CODE_ENTRYPOINT" not in (extra or {}):
+            env.pop("CLAUDE_CODE_ENTRYPOINT", None)
+        done = subprocess.run([sys.executable, str(ROOT / "quota_relay.py"), "hook", agent], input=json.dumps(data).encode(),
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, cwd=str(self.box))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+
+    def quiet(self):
+        """No real desktop notification during the tests."""
+        folder = self.box / "quiet"
+        folder.mkdir(exist_ok=True)
+        for name in ("osascript", "notify-send"):
+            (folder / name).write_text("#!/bin/sh\nexit 0\n")
+            (folder / name).chmod(0o755)
+        return folder
+
+    def jobs(self, wait=True):
+        folder = self.box / "cache" / "quota-relay" / "jobs"
+        for _ in range(150):
+            jobs = [json.loads(p.read_text()) for p in folder.glob("*.json")]
+            if not wait or (jobs and all(j["state"] != "running" for j in jobs)):
+                return jobs
+            time.sleep(0.1)
+        self.fail("still running: %s" % jobs)
+
+
+class LiveSession(AppCase):
+    """What the hooks do when a session inside one of the apps hits its limit."""
+
+    def test_switches_both_ways_with_work_and_conversation(self):
+        for agent, other in (("claude", "codex"), ("codex", "claude")):
+            (self.repo / "half.txt").write_text("half")
+            (self.repo / "readme.txt").write_text("edited")
+            before = self.git("status", "--porcelain")
+            self.fire(agent)
+            job = [j for j in self.jobs() if j["from"] == agent][0]
+            self.assertEqual((job["state"], job["by"]), ("done", other), job)
+            prompt = self.calls(other)[-1]["prompt"]
+            self.assertIn("TASK: Add a --json flag", prompt)
+            self.assertIn("Agent: Parser done.", prompt)
+            self.assertNotIn("INJECTED", prompt)
+            self.assertEqual(self.git("show", job["branch"] + ":half.txt"), "half")
+            self.assertEqual(self.git("show", job["branch"] + ":readme.txt"), "edited")
+            self.assertEqual(self.git("status", "--porcelain"), before)
+            code, out = self.relay("apply", job["id"])
+            self.assertEqual(code, 0, out)
+            self.assertEqual((self.repo / (other + ".txt")).read_text(), other)
+            self.assertEqual((self.repo / "readme.txt").read_text(), "edited")
+
+    def test_apply_refuses_when_files_moved_on(self):
+        self.fire("claude")
+        (self.repo / "codex.txt").write_text("mine")
+        job = self.jobs()[0]
+        code, out = self.relay("apply", job["id"])
+        self.assertEqual(code, 2, out)
+        self.assertEqual((self.repo / "codex.txt").read_text(), "mine")
+
+    def test_one_relay_per_request(self):
+        for _ in range(3):
+            self.fire("codex")
+        self.assertEqual(len(self.jobs()), 1)
+        self.fire("codex", error=CODEX_LIMIT.replace("27th", "28th"))  # same words, next limit
+        self.assertEqual(len(self.jobs()), 2)
+
+    def test_what_must_not_start_a_relay(self):
+        self.fire("claude", error="server_error")
+        self.fire("claude", last_assistant_message="API Error: Overloaded")
+        self.fire("codex", status="completed", error=None)
+        self.fire("codex", error="stream disconnected")
+        self.fire("codex", error="Rate limit reached. Please try again in 2s.")
+        self.fire("claude", extra={"QUOTA_RELAY": "1"})
+        self.fire("claude", extra={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
+        self.fire("claude", cwd=str(self.box))
+        time.sleep(0.5)
+        self.assertEqual(self.jobs(wait=False), [])
+
+    def test_both_out(self):
+        self.fire("claude", fakes={"codex": "quota"})
+        job = self.jobs()[0]
+        self.assertEqual(job["state"], "quota")
+        self.assertIn("Codex is back Dec 27th", job["text"])
+
+
+class Connecting(AppCase):
+    def talk(self, *messages, **fakes):
+        env = self.env(**fakes)
+        env["PATH"] = "%s:%s" % (self.quiet(), env["PATH"])
+        done = subprocess.run([sys.executable, str(ROOT / "quota_relay.py"), "mcp"], env=env, cwd=str(self.box), timeout=60,
+                              input="".join(json.dumps(dict(m, jsonrpc="2.0")) + "\n" for m in messages).encode(), stdout=subprocess.PIPE)
+        return [json.loads(x) for x in done.stdout.splitlines()]
+
+    def tool(self, name, _fakes=None, **given):
+        return self.talk({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": given}}, **(_fakes or {}))[0]["result"]
+
+    def test_protocol(self):
+        first, tools, bad = self.talk({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                                      {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"}, {"id": 3, "method": "nope"})
+        self.assertEqual(first["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual([t["name"] for t in tools["result"]["tools"]], ["quota_status", "hand_off", "relay_result", "relay_apply"])
+        self.assertIn("error", bad)
+
+    def test_hand_off_from_a_chat(self):
+        self.assertIn("Codex: ready, 12% used", self.tool("quota_status", {"meter": meter(12, 2e9)})["content"][0]["text"])
+        said = self.tool("hand_off", project=str(self.repo), task="Add a flag", to="codex")
+        self.assertFalse(said["isError"], said)
+        job = self.jobs()[0]
+        text = self.tool("relay_result", id=job["id"])["content"][0]["text"]
+        self.assertIn("Done by codex", text)
+        self.assertIn("+codex", text)
+        self.assertFalse((self.repo / "codex.txt").exists())
+        self.assertFalse(self.tool("relay_apply", id=job["id"])["isError"])
+        self.assertTrue((self.repo / "codex.txt").exists())
+
+    def test_hand_off_refusals(self):
+        out = self.tool("hand_off", {"meter": meter(100, 2e9)}, project=str(self.repo), task="A", to="codex")
+        self.assertTrue(out["isError"])
+        self.assertIn("out of quota", out["content"][0]["text"])
+        for given in ({"project": "app", "task": "A", "to": "codex"}, {"project": str(self.box), "task": "A", "to": "codex"},
+                      {"project": str(self.repo), "task": " ", "to": "codex"}, {"project": str(self.repo), "task": "A", "to": "me"}):
+            self.assertTrue(self.tool("hand_off", **given)["isError"], given)
+
+    def test_install_and_uninstall_leave_the_rest_alone(self):
+        mine = {"type": "command", "command": "say hi"}
+        start = {"model": "opus", "hooks": {"StopFailure": [{"hooks": [mine]}], "Stop": [{"hooks": [mine]}]}}
+        settings, hooks = self.box / ".claude" / "settings.json", self.box / ".codex" / "hooks.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text(json.dumps(start))
+        for _ in range(2):  # twice: installing again must not add a second hook
+            code, out = self.relay("install")
+            self.assertEqual(code, 0, out)
+        data = json.loads(settings.read_text())
+        self.assertEqual(len(data["hooks"]["StopFailure"]), 2)
+        self.assertEqual(data["hooks"]["StopFailure"][1]["matcher"], "rate_limit")
+        self.assertIn("hook codex", hooks.read_text())
+        self.assertIn('"add"', (self.box / "codex.mcp").read_text())
+        self.assertEqual(self.relay("uninstall")[0], 0)
+        self.assertEqual(json.loads(settings.read_text()), start)
+        self.assertEqual(json.loads(hooks.read_text()), {})
+
+    def test_broken_settings_are_not_overwritten(self):
+        settings = self.box / ".claude" / "settings.json"
+        settings.parent.mkdir(exist_ok=True)
+        settings.write_text("{ nope")
+        self.assertEqual(self.relay("install")[0], 2)
+        self.assertEqual(settings.read_text(), "{ nope")
 
 
 class Edges(Case):
