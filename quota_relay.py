@@ -23,8 +23,15 @@ OTHER = {"claude": "codex", "codex": "claude"}
 # With one of these set, the CLIs can bill an API account instead of using the subscription.
 API_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
             "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
-QUOTA = re.compile(r"(usage|session|weekly|rate|opus|sonnet|5-hour)[ _]limit|hit your limit|limit reached", re.I)
+QUOTA = re.compile(r"(usage|session|weekly|rate|opus|sonnet|5-hour)[ _]limit|hit your limit|limit reached|"
+                   r"quota exceeded|out of credits|last status: 429", re.I)
 RESET = re.compile(r"(?:resets(?: at)?|try again (?:at|in)) (.+?)\.?\s*$", re.I)
+MOMENT = re.compile(r"^(\d+(?:\.\d+)?) ?(ms|s|secs?|seconds?)\b", re.I)
+# Set by Git hooks and bare-repo setups. They would point our commits at the user's own checkout.
+GIT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX")
+# Ignored by Git and cheap to rebuild. Any other ignored file an agent leaves is kept.
+JUNK = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules", ".venv", "venv", ".DS_Store"}
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if os.name == "posix" else ()
 EXIT_FAILED, EXIT_USAGE, EXIT_NO_QUOTA = 1, 2, 75
 
 RULES = ("Work only inside the current directory. Do not commit, push or switch branches: "
@@ -50,6 +57,15 @@ class Result:
 def reset_time(message):
     match = RESET.search(message.strip())
     return match.group(1) if match else ""
+
+
+def blip(reset):
+    """Seconds to wait when the limit lifts almost at once, else None."""
+    match = MOMENT.match(reset)
+    if not match:
+        return None
+    seconds = float(match.group(1)) / (1000 if match.group(2).lower() == "ms" else 1)
+    return seconds if seconds <= 60 else None
 
 
 def read_claude(events):
@@ -158,6 +174,7 @@ class Task:
         self.branch = self.path = None
         self.commit = ""
         self.files = 0
+        self.kept = ""  # a worktree that still holds something the branch does not
 
 
 def short(text, width=46):
@@ -204,9 +221,9 @@ class Relay:
             try:
                 child.communicate(self.prompt(task, handoff).encode("utf-8"), timeout=self.args.timeout * 60)
             except subprocess.TimeoutExpired:
-                stop(child)
                 return Result("failed", "No result after %g minutes." % self.args.timeout)
             finally:
+                stop(child)  # always: a dev server it left running must not write behind our back
                 with self.lock:
                     self.children.discard(child)
         events = []
@@ -226,7 +243,7 @@ class Relay:
     # -- one task, relayed if needed -------------------------------------------------------
 
     def run_task(self, task):
-        handoff, agent = None, task.agent
+        handoff, agent, patient = None, task.agent, True
         if agent in self.out and OTHER[agent] not in self.out:
             agent = OTHER[agent]
         while True:
@@ -236,6 +253,12 @@ class Relay:
             result = task.result = self.attempt(task, agent, handoff)
             if result.state != "quota":
                 break
+            pause = blip(result.reset)
+            if pause is not None and patient:
+                patient = False
+                self.screen.event(agent, "rate limited, tries again in %gs" % round(pause + 1))
+                time.sleep(pause + 1)
+                continue
             with self.lock:
                 self.out[agent] = result.reset
                 free = OTHER[agent] not in self.out
@@ -252,29 +275,39 @@ class Relay:
     def save(self, task):
         """Commit on the relay branch, then drop the worktree. The branch is what you review."""
         git(task.path, "add", "-A")
-        names = git(task.path, "diff", "--cached", "--name-only")
-        task.files = len(names.splitlines())
-        if names:
+        if git(task.path, "diff", "--cached", "--name-only"):
             who = [] if git(task.path, "config", "user.email", check=False) else [
                 "-c", "user.name=quota-relay", "-c", "user.email=quota-relay@localhost"]
             git(task.path, "-c", "commit.gpgsign=false", *who, "commit", "--no-verify", "-q", "-m",
                 "%s\n\nDone by %s through quota-relay." % (task.title, task.agent))
-            task.commit = git(task.path, "rev-parse", "--short", "HEAD")
-        git(self.repo, "worktree", "remove", "--force", str(task.path))
-        if not names:
-            git(self.repo, "branch", "-D", task.branch)
+        # Counted from the base commit, so work the agent committed itself is not lost.
+        head = git(task.path, "rev-parse", "HEAD")
+        if head != self.base:
+            task.commit = head
+            task.files = len(git(task.path, "diff", "--name-only", self.base, head).splitlines())
+        ignored = [line[3:] for line in git(task.path, "status", "--porcelain", "--ignored").splitlines()
+                   if line.startswith("!!") and not JUNK & set(line[3:].strip('"').split("/"))]
+        if ignored or git(task.path, "rev-parse", "--abbrev-ref", "HEAD") != task.branch:
+            task.kept = str(task.path)
+            return
+        try:
+            git(self.repo, "worktree", "remove", "--force", str(task.path))
+            if not task.commit:
+                git(self.repo, "branch", "-D", task.branch)
+        except Problem:
+            task.kept = str(task.path)  # the work is committed: a cleanup problem is not a failure
 
     # -- the whole run ---------------------------------------------------------------------
 
     def run(self):
-        self.home.mkdir(parents=True)
+        self.home.mkdir(parents=True, mode=0o700)  # the logs can quote your files
+        self.base = git(self.repo, "rev-parse", "HEAD")
         for task in self.tasks:
             task.branch = "relay/%s-%d" % (self.id, task.number)
             task.path = self.home / ("task%d" % task.number)
-            git(self.repo, "worktree", "add", "-q", "-b", task.branch, str(task.path), "HEAD")
-        base = git(self.repo, "rev-parse", "--short", "HEAD")
+            git(self.repo, "worktree", "add", "-q", "-b", task.branch, str(task.path), self.base)
         self.screen.line(self.screen.paint("quota-relay", "bold") + "  %d task%s, from commit %s"
-                         % (len(self.tasks), "s" if len(self.tasks) > 1 else "", base))
+                         % (len(self.tasks), "s" if len(self.tasks) > 1 else "", self.base[:7]))
         if git(self.repo, "status", "--porcelain"):
             self.screen.line("note: uncommitted changes in your checkout are not visible to the agents")
         threads = [threading.Thread(target=self.guard, args=(task,), daemon=True) for task in self.tasks]
@@ -285,6 +318,8 @@ class Relay:
                 while thread.is_alive():
                     thread.join(0.2)
         except KeyboardInterrupt:
+            for sig in SIGNALS:
+                signal.signal(sig, signal.SIG_IGN)  # a second Ctrl-C must not orphan an agent
             with self.lock:
                 self.stopping = True
                 children = list(self.children)
@@ -317,6 +352,8 @@ class Relay:
                     say("  keep:   git merge %s" % task.branch)
                 else:
                     say("  no file changed")
+                if task.kept:
+                    say("  also kept, not in the branch: %s" % task.kept)
             else:
                 if state == "quota":
                     say("  both agents are out of quota")
@@ -392,6 +429,8 @@ def main(argv=None):
             print("  " + " ".join("'%s'" % part if re.search(r"[ ()*]", part) else part
                                   for part in command(task.agent, args)))
         return 0
+    for name in GIT_VARS:
+        os.environ.pop(name, None)
     screen = Screen(sys.stdout.isatty() and "NO_COLOR" not in os.environ)
     try:
         if not shutil.which("git"):
@@ -408,7 +447,9 @@ def main(argv=None):
                 screen.line("note: %s is not installed, so it cannot take over" % agent)
         if len(relay.out) == 2:
             raise Problem("install Claude Code and Codex, and sign in to both.")
-        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        for sig in SIGNALS:
+            if signal.getsignal(sig) != signal.SIG_IGN:  # respect nohup
+                signal.signal(sig, signal.default_int_handler)
         return relay.run()
     except (Problem, OSError) as error:
         print("quota-relay: %s" % error, file=sys.stderr)

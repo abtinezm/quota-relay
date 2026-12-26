@@ -45,6 +45,18 @@ if mode == "partial":
 if mode == "broken": end("Not logged in", 401); sys.exit(1)
 if mode == "crash": print("segfault", file=sys.stderr); sys.exit(3)
 if mode == "hang": Path(box / "pid").write_text(str(os.getpid())); time.sleep(60)
+if mode == "dist":
+    Path("dist").mkdir(); Path("dist/app.bin").write_text("built"); Path("__pycache__").mkdir(); end("Built."); sys.exit(0)
+if mode == "commits":
+    import subprocess
+    Path("own.txt").write_text("own")
+    subprocess.run("git add -A && git -c user.name=a -c user.email=a@a commit -qm own", shell=True, check=True)
+    end("Committed."); sys.exit(0)
+if mode == "server":
+    import subprocess
+    (box / "pid").write_text(str(subprocess.Popen(["sleep", "60"]).pid)); end(limit, 429); sys.exit(1)
+if mode == "blip" and not (box / "blipped").exists():
+    (box / "blipped").write_text(""); end("Rate limit reached for requests. Please try again in 0.2s.", 429); sys.exit(1)
 if mode == "idle": end("Nothing to change."); sys.exit(0)
 if mode == "talk": end("I documented the usage limit page. You've hit your usage limit is its title."); 
 else: end("Done by " + agent)
@@ -83,9 +95,9 @@ class Case(unittest.TestCase):
         env.update({"FAKE_" + k.upper(): v for k, v in fakes.items()})
         return env
 
-    def relay(self, *line, cwd=None, **fakes):
+    def relay(self, *line, cwd=None, extra=None, **fakes):
         done = subprocess.run([sys.executable, str(ROOT / "quota_relay.py"), *line], cwd=str(cwd or self.repo),
-                              env=self.env(**fakes), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                              env=dict(self.env(**fakes), **(extra or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         return done.returncode, done.stdout.decode("utf-8")
 
     def calls(self, agent):
@@ -153,6 +165,18 @@ class Relaying(Case):
             self.assertEqual(code, 0, out)
             self.assertNotIn("OUT OF QUOTA", out)
 
+    def test_a_short_rate_limit_is_waited_out(self):
+        code, out = self.relay("A", claude="blip")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (2, 0))
+
+    def test_quota_wordings(self):
+        for text in (CLAUDE_LIMIT, CODEX_LIMIT, "Claude usage limit reached.", "You've hit your weekly limit",
+                     "Quota exceeded. Check your plan and billing details.",
+                     "exceeded retry limit, last status: 429 Too Many Requests"):
+            events = [{"type": "turn.failed", "error": {"message": text}}]
+            self.assertEqual(qr.read_codex(events).state, "quota", text)
+
     def test_other_errors_are_not_relayed(self):
         for mode, text in (("broken", "Not logged in"), ("crash", "segfault")):
             code, out = self.relay("Add a flag", claude=mode)
@@ -193,18 +217,50 @@ class Safety(Case):
         self.assertIn("No result after", out)
         self.assert_dead()
 
-    def test_ctrl_c_kills_the_agent(self):
-        run = subprocess.Popen([sys.executable, str(ROOT / "quota_relay.py"), "A"], cwd=str(self.repo),
-                               env=self.env(claude="hang"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        for _ in range(100):
-            if (self.box / "pid").exists() and (self.box / "pid").read_text():
-                break
-            time.sleep(0.1)
-        run.send_signal(signal.SIGINT)
-        out = run.communicate(timeout=30)[0].decode("utf-8")
-        self.assertEqual(run.returncode, 130, out)
-        self.assertIn("unfinished work kept in", out)
+    def test_interrupts_kill_the_agent(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            (self.box / "pid").unlink() if (self.box / "pid").exists() else None
+            run = subprocess.Popen([sys.executable, str(ROOT / "quota_relay.py"), "A"], cwd=str(self.repo),
+                                   env=self.env(claude="hang"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            for _ in range(100):
+                if (self.box / "pid").exists() and (self.box / "pid").read_text():
+                    break
+                time.sleep(0.1)
+            run.send_signal(sig)
+            out = run.communicate(timeout=30)[0].decode("utf-8")
+            self.assertEqual(run.returncode, 130, out)
+            self.assertIn("unfinished work kept in", out)
+            self.assert_dead()
+
+    def test_processes_left_by_an_agent_are_stopped(self):
+        code, out = self.relay("A", claude="server")
+        self.assertEqual(code, 0, out)
         self.assert_dead()
+
+    def test_ignored_output_is_kept(self):
+        (self.repo / ".git" / "info" / "exclude").write_text("dist/\n__pycache__/\n")
+        code, out = self.relay("Build it", claude="dist")
+        self.assertEqual(code, 0, out)
+        kept = out.split("not in the branch: ")[1].splitlines()[0]
+        self.assertEqual((Path(kept) / "dist" / "app.bin").read_text(), "built")
+
+    def test_commits_made_by_the_agent_are_kept(self):
+        code, out = self.relay("A", claude="commits")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 file on relay/", out)
+        self.assertEqual(self.git("show", self.branches()[0] + ":own.txt"), "own")
+
+    def test_inherited_git_dir_is_ignored(self):
+        head = self.git("rev-parse", "HEAD")
+        code, out = self.relay("A", extra={"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(self.repo)})
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (head, ""))
+        self.assertEqual(self.git("show", self.branches()[0] + ":claude.txt"), "claude")
+
+    def test_logs_are_private(self):
+        out = self.relay("A")[1]
+        logs = Path(out.split("full logs: ")[1].strip())
+        self.assertEqual(stat.S_IMODE(logs.stat().st_mode), 0o700)
 
     def assert_dead(self):
         with self.assertRaises(ProcessLookupError):
