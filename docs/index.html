@@ -77,6 +77,7 @@ h1 .fin{color:var(--orange);text-shadow:none;-webkit-text-stroke:.03em var(--ink
 .run .intro p{max-width:31em}
 .chart{--w:114;position:relative}
 .lane{position:relative;margin-bottom:26px}
+.lane .who img{width:28px;height:28px;border-radius:7px;align-self:center}
 .lane .who{font-weight:700;margin-bottom:8px;display:flex;gap:.6em}
 .lane .who i{font-style:normal;font-weight:400;opacity:.8}
 .track{position:relative;height:66px;border-bottom:1px solid #ffffff38}
@@ -139,12 +140,12 @@ footer .wrap{display:flex;justify-content:space-between;gap:14px 40px;flex-wrap:
   <main class="grid">
    <div>
     <h1><span>One quits.</span><span>The other</span><span class="fin">finishes.</span></h1>
-    <p class="lead">Claude Code and Codex each have their own quota. When one runs out, <span class="nb">quota-relay</span> hands its job to the other, along with everything it had already written.</p>
+    <p class="lead">Claude Code and Codex each have their own quota. When one runs out, <span class="nb">quota-relay</span> notices and hands your unfinished files and your conversation to the other.</p>
     <div class="slip"><code id="install">pipx install git+https://github.com/abtinezm/quota-relay</code><button type="button" id="copy" aria-live="polite">Copy</button></div>
     <p class="under">Free and open source. It uses the plans you already pay for.</p>
    </div>
-   <figure class="film"><button type="button" id="film" aria-label="Watch the 25-second film with sound"><video id="video" src="film.mp4" poster="film.jpg" muted loop playsinline disablepictureinpicture preload="metadata"></video><span id="label">Tap for sound</span></button>
-    <figcaption>A real run, filmed with <a href="https://abtinezm.github.io/democut/">DemoCut</a>. AI voice-over.</figcaption></figure>
+   <figure class="film"><button type="button" id="film" aria-label="Watch the 20-second film with sound"><video id="video" src="film.mp4" poster="film.jpg" muted loop playsinline disablepictureinpicture preload="metadata"></video><span id="label">Tap for sound</span></button>
+    <figcaption>Real screens, filmed with <a href="https://abtinezm.github.io/democut/">DemoCut</a>. AI voice-over.</figcaption></figure>
   </main>
  </div>
 </div>
@@ -153,9 +154,9 @@ footer .wrap{display:flex;justify-content:space-between;gap:14px 40px;flex-wrap:
  <div class="intro"><h2 id="run-title">Codex lasted<br>three seconds.</h2>
   <p>This is a real session, drawn to scale. Two jobs start together, Codex is already at its limit, and Claude Code takes the second job in the same second.</p></div>
  <div class="chart" id="chart" role="img" aria-label="Timeline of 114 seconds. Claude Code adds a JSON flag from 0 to 43 seconds. Codex starts the date tests and runs out of quota at 3 seconds. Claude Code takes the date tests over at 3 seconds and finishes at 114 seconds.">
-  <div class="lane"><div class="who">Claude Code <i>its own job</i></div><div class="track"><div class="bar claude" data-a="0" data-b="43" style="--a:0;--b:43"><div class="txt mono">Add a --json flag</div></div></div></div>
-  <div class="lane quota"><div class="who">Codex</div><div class="track"><div class="bar codex" data-a="0" data-b="3" style="--a:0;--b:3"></div><div class="txt mono" id="out"><b>OUT OF QUOTA</b></div><div class="baton" id="baton"></div></div></div>
-  <div class="lane taken"><div class="who">Claude Code <i>the job Codex dropped</i></div><div class="track"><div class="bar claude" data-a="3" data-b="114" style="--a:3;--b:114"><div class="txt mono">Test the due dates</div></div></div></div>
+  <div class="lane"><div class="who"><img src="claude.png" alt="">Claude Code <i>its own job</i></div><div class="track"><div class="bar claude" data-a="0" data-b="43" style="--a:0;--b:43"><div class="txt mono">Add a --json flag</div></div></div></div>
+  <div class="lane quota"><div class="who"><img src="codex.png" alt="">Codex</div><div class="track"><div class="bar codex" data-a="0" data-b="3" style="--a:0;--b:3"></div><div class="txt mono" id="out"><b>OUT OF QUOTA</b></div><div class="baton" id="baton"></div></div></div>
+  <div class="lane taken"><div class="who"><img src="claude.png" alt="">Claude Code <i>the job Codex dropped</i></div><div class="track"><div class="bar claude" data-a="3" data-b="114" style="--a:3;--b:114"><div class="txt mono">Test the due dates</div></div></div></div>
   <div class="axis mono"><span>0 s</span><span id="clock">114 s</span></div>
  </div>
  <div class="foot"><button type="button" class="replay" id="replay">Replay</button><span>Both branches merged, 12 tests pass. <a href="live-run.txt">Read the full output</a></span></div>
@@ -163,8 +164,11 @@ footer .wrap{display:flex;justify-content:space-between;gap:14px 40px;flex-wrap:
 
 <section class="start" id="start" aria-labelledby="start-title">
  <div class="dots o three"></div>
- <div class="wrap"><h2 id="start-title">Start with <span class="hl">one task</span></h2>
- <div class="cmd"><div><h3>One task</h3><p>Claude Code starts. If it runs out, Codex carries on in the same folder. Add <code>--first codex</code> to swap them.</p></div><pre>quota-relay "Fix the failing date tests"</pre></div>
+ <div class="wrap"><h2 id="start-title">Set it up <span class="hl">once</span></h2>
+ <div class="cmd"><div><h3>Switch by itself</h3><p>Connects to Claude Code and Codex. When a session runs out, the other one continues in the background and tells you when it is done. Your files stay as they are.</p></div><pre>quota-relay install</pre></div>
+ <div class="cmd"><div><h3>Bring the result in</h3><p>See who has quota left, then copy a finished relay into your project, uncommitted.</p></div><pre>quota-relay status
+quota-relay apply 1226-b65ec2</pre></div>
+ <div class="cmd"><div><h3>Or give it a task</h3><p>Claude Code starts. If it runs out, Codex carries on in the same folder. Add <code>--first codex</code> to swap them.</p></div><pre>quota-relay "Fix the failing date tests"</pre></div>
  <div class="cmd"><div><h3>Two tasks at once</h3><p>Each agent gets its own copy of the project, so they can't overwrite each other.</p></div><pre>quota-relay --claude "Add a --json flag" \
             --codex "Test the due dates"</pre></div>
  <div class="cmd"><div><h3>Let Claude run your tests</h3><p>By default Claude Code edits files but runs only what your own settings allow. Name the command it may use.</p></div><pre>quota-relay "Fix the failing date tests" \
@@ -184,17 +188,18 @@ footer .wrap{display:flex;justify-content:space-between;gap:14px 40px;flex-wrap:
  <div class="dots g four"></div>
  <div class="wrap"><h2 id="limits-title">What it can't do</h2><div>
  <p><b>Create quota.</b> When both agents are out, it stops and tells you when each one is back.</p>
- <p><b>See what Git doesn't.</b> Agents start from your last commit. Uncommitted changes, <code>.env</code> files and <code>node_modules</code> are not in their copy.</p>
+ <p><b>See what Git ignores.</b> <code>.env</code> files and <code>node_modules</code> are not in the other agent's copy. The project has to be a Git repository.</p>
  <p><b>Run on Windows.</b> macOS and Linux for now, or WSL.</p>
- <p><b>Promise the reverse trip.</b> Codex to Claude Code was tested on a live limit. Claude Code to Codex is tested against its real error message, not yet on a live one.</p>
+ <p><b>Reach the websites.</b> claude.ai and chatgpt.com in a browser can't touch your files. The desktop apps share their settings with the terminal tools.</p>
+ <p><b>Promise what wasn't tried.</b> Codex to Claude Code was tested on live limits, in the terminal. The other direction is tested against the real error message, and the desktop apps haven't been tried live yet.</p>
  </div></div></section>
 
-<footer><div class="wrap"><span>Built by Abtin Mahi. MIT license.</span><span>Not affiliated with Anthropic or OpenAI.</span><a href="fonts/LICENSES.txt">Font licenses</a></div></footer>
+<footer><div class="wrap"><span>Built by Abtin Mahi. MIT license.</span><span>Claude and Codex names and icons belong to Anthropic and OpenAI. Not affiliated.</span><a href="fonts/LICENSES.txt">Font licenses</a></div></footer>
 <script>
 const $=id=>document.getElementById(id),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
 $('copy').onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText($('install').textContent)}catch{ok=false;getSelection().selectAllChildren($('install'))}$('copy').textContent=ok?'Copied':'Press ⌘C';setTimeout(()=>$('copy').textContent='Copy',1800)};
 const v=$('video'),label=$('label');let heard=false;
-function state(){const on=!v.paused;label.hidden=heard&&on;label.textContent=heard?'Play':'Tap for sound';$('film').setAttribute('aria-label',heard&&on?'Pause the film':'Watch the 25-second film with sound')}
+function state(){const on=!v.paused;label.hidden=heard&&on;label.textContent=heard?'Play':'Tap for sound';$('film').setAttribute('aria-label',heard&&on?'Pause the film':'Watch the 20-second film with sound')}
 $('film').onclick=()=>{if(!heard){heard=true;v.muted=false;v.loop=false;v.currentTime=0;v.play().then(state,state)}else v.paused?v.play():v.pause()};
 v.onplay=v.onpause=v.onended=state;
 new IntersectionObserver(([e])=>{if(!heard&&!still)e.isIntersecting?v.play().catch(()=>{}):v.pause();else if(!e.isIntersecting)v.pause()}).observe(v);

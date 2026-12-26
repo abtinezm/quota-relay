@@ -1,14 +1,14 @@
 <p align="center">
-  <a href="https://abtinezm.github.io/quota-relay/"><img src="docs/relay.gif" width="300" alt="A real run: Codex is out of quota, Claude Code takes over its job in the same second"></a>
+  <a href="https://abtinezm.github.io/quota-relay/"><img src="docs/relay.gif" width="300" alt="Codex runs out of quota, Claude Code takes over"></a>
 </p>
 
 # quota-relay
 
 **One quits. The other finishes.**
 
-Claude Code and Codex each have their own quota. When one runs out, quota-relay hands its job to the other, along with everything it had already written.
+Claude Code and Codex each have their own quota. When one runs out, quota-relay notices and hands your unfinished files and your conversation to the other.
 
-**[▶ Watch the 25-second film](https://abtinezm.github.io/quota-relay/)** · [Install](#install) · [Use it](#use-it) · [What it does to your repository](#what-it-does-to-your-repository) · [Limits](#limits)
+**[▶ Watch the 20-second film](https://abtinezm.github.io/quota-relay/)** · [Install](#install) · [Switch automatically](#switch-automatically) · [Give it a task](#give-it-a-task) · [What it does to your repository](#what-it-does-to-your-repository) · [Limits](#limits)
 
 ## Install
 
@@ -20,7 +20,30 @@ pipx install git+https://github.com/abtinezm/quota-relay
 
 Or copy [`quota_relay.py`](quota_relay.py) anywhere and run it with `python3`. It is one file with no dependencies.
 
-## Use it
+## Switch automatically
+
+```sh
+quota-relay install
+```
+
+This connects quota-relay to Claude Code and Codex. Their desktop apps read the same settings, so restart them once. Codex asks you to approve the hook: `/hooks` in the terminal, or **Settings > Hooks** in the ChatGPT app.
+
+From then on, when a session hits its limit:
+
+1. quota-relay saves your files as they are, uncommitted work included, and the recent conversation.
+2. The other agent continues in the background, in a separate copy. You get a notification at the start and at the end.
+3. You bring the result in when you want it:
+
+```sh
+quota-relay status          # who has quota left, and recent relays
+quota-relay apply ID        # copy the result into your files, uncommitted
+```
+
+You can also ask in the chat: *"hand this to Codex"* or *"who has quota left?"*. Both apps get four tools through [MCP](https://modelcontextprotocol.io). `quota-relay uninstall` removes everything it added, and a copy of each settings file is kept next to the original.
+
+An automatic relay uses the other agent's quota without asking. If you don't want that, don't install the hooks and use the commands below.
+
+## Give it a task
 
 Run it inside a Git repository that has at least one commit.
 
@@ -59,6 +82,14 @@ quota-relay  2 tasks, from commit ba6e2c7
 
 Exit codes: `0` everything is done, `1` a task failed, `2` wrong usage or setup, `75` both agents are out of quota.
 
+## How it knows
+
+- **Codex** reports its own meter, which costs no quota to read.
+- **Claude Code** has no such meter. quota-relay reads the last refusal, and the time it ends, from its local session files.
+- In a live session, the `StopFailure` hook of Claude Code and the `PostModelRequest` hook of Codex say when a request was refused.
+
+Nothing is sent anywhere except to the agent that takes over.
+
 ## How the handoff works
 
 quota-relay reads the structured events both tools emit (`stream-json` for Claude Code, `--json` for Codex). A task that merely talks about usage limits does not trigger a handoff, and neither does a login problem or a crash.
@@ -78,9 +109,10 @@ A worktree separates files. It is not a security sandbox: use it on code you tru
 ## Limits
 
 - When both agents are out, nothing can finish. quota-relay tells you when each one is back.
-- Agents start from your last commit. Uncommitted changes, `.env` files and `node_modules` are not in their copy.
+- The project has to be a Git repository. Files Git ignores, such as `.env` and `node_modules`, are not in the other agent's copy. With `quota-relay "task"`, neither are uncommitted changes.
 - Two parallel tasks that edit the same lines will conflict when you merge.
-- Codex to Claude Code was tested on a live limit. Claude Code to Codex is covered by tests that replay its real error message, not yet by a live one.
+- Codex to Claude Code was tested on live limits, in the terminal. Claude Code to Codex is covered by tests that replay its real error message. The desktop apps have not been tried on a live limit yet.
+- The websites claude.ai and chatgpt.com can't reach your files, so they can't relay.
 - Logs stay in `~/.cache/quota-relay` until you delete them. They can quote your code.
 
 ## Tests
@@ -93,4 +125,4 @@ They run against fake `claude` and `codex` programs, so they use no quota.
 
 ## License
 
-[MIT](LICENSE). Built by **Abtin Mahi**. The video was made with [DemoCut](https://github.com/abtinezm/democut), with an AI voice from ElevenLabs. [Fonts](docs/fonts/LICENSES.txt) have their own license. Not affiliated with Anthropic or OpenAI.
+[MIT](LICENSE). Built by **Abtin Mahi**. The video was made with [DemoCut](https://github.com/abtinezm/democut), with an AI voice from ElevenLabs. [Fonts](docs/fonts/LICENSES.txt) have their own license. Claude and Codex names, icons and screens belong to Anthropic and OpenAI and only identify their products. Not affiliated.
