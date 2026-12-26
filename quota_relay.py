@@ -191,7 +191,10 @@ class Screen:
 
     def line(self, text=""):
         with self.lock:
-            print(text, flush=True)
+            try:
+                print(text, flush=True)
+            except BrokenPipeError:  # `quota-relay ... | head`: the work goes on, unseen
+                sys.stdout = open(os.devnull, "w")
 
     def event(self, agent, text, style=None):
         self.line("%s  %s  %s" % (self.paint(time.strftime("%H:%M:%S"), "dim"),

@@ -552,6 +552,12 @@ class Edges(Case):
         for agent in ("claude", "codex"):
             self.assertIn("Use tabs.", self.calls(agent)[0]["prompt"])
 
+    def test_a_closed_pipe_does_not_stop_the_work(self):
+        line = "%s %s A | head -1" % (sys.executable, ROOT / "quota_relay.py")
+        done = subprocess.run(line, shell=True, cwd=str(self.repo), env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertNotIn(b"Traceback", done.stderr)
+        self.assertEqual(self.git("show", self.branches()[0] + ":claude.txt"), "claude")
+
     def test_bad_usage(self):
         self.assertEqual(self.relay()[0], 2)
         self.assertEqual(self.relay("A", "--claude", "B")[0], 2)
