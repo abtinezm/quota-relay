@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 OTHER = {"claude": "codex", "codex": "claude"}
 # With one of these set, the CLIs can bill an API account instead of using the subscription.
@@ -662,6 +662,9 @@ def alive(job):
 
 def start_job(folder, source, prompt, notes="", back="", key="", to=None):
     """Start a relay in the background and return at once."""
+    refuse_nesting(folder)
+    if sum(alive(job)["state"] == "running" for job in read_jobs()) >= MOST_AT_ONCE:
+        raise Problem("%d relays are already running." % MOST_AT_ONCE)
     top = git(folder, "rev-parse", "--show-toplevel", check=False)
     if not top or not git(top, "rev-parse", "--verify", "-q", "HEAD", check=False):
         raise Problem("%s is not a Git project with at least one commit, so it cannot be relayed." % folder)
@@ -681,6 +684,18 @@ def start_job(folder, source, prompt, notes="", back="", key="", to=None):
     log.close()
     job["pid"] = child.pid
     return job
+
+
+MOST_AT_ONCE = 3
+
+
+def refuse_nesting(folder):
+    """An agent started by a relay must never start another one: that would multiply without end.
+
+    The variable is the quick check. The folder is the sure one, since an app may not pass variables on.
+    """
+    if os.environ.get("QUOTA_RELAY") or cache_dir().resolve() in [Path(folder).resolve(), *Path(folder).resolve().parents]:
+        raise Problem("already inside a relay, so no other one is started.")
 
 
 def notify(title, text):
@@ -1065,6 +1080,7 @@ def main(argv=None):
         os.environ.pop(name, None)
     screen = Screen(sys.stdout.isatty() and "NO_COLOR" not in os.environ)
     try:
+        refuse_nesting(Path.cwd())
         if not shutil.which("git"):
             raise Problem("git is not installed.")
         top = git(Path.cwd(), "rev-parse", "--show-toplevel", check=False)

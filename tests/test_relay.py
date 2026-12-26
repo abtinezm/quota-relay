@@ -491,6 +491,29 @@ class Connecting(AppCase):
                       {"project": str(self.repo), "task": " ", "to": "codex"}, {"project": str(self.repo), "task": "A", "to": "me"}):
             self.assertTrue(self.tool("hand_off", **given)["isError"], given)
 
+    def test_a_relay_never_starts_another(self):
+        inside = self.box / "cache" / "quota-relay" / "app-1" / "task1"
+        inside.parent.mkdir(parents=True)
+        self.git("worktree", "add", "-q", str(inside))
+        for where, extra in ((inside, None), (self.repo, {"QUOTA_RELAY": "1"})):  # each check works alone
+            code, out = self.relay("mcp please", cwd=where, extra=extra)
+            self.assertEqual(code, 2, out)
+            self.assertIn("already inside a relay", out)
+        self.assertTrue(self.tool("hand_off", project=str(inside), task="A", to="codex")["isError"])
+        self.fire("claude", cwd=str(inside))
+        time.sleep(0.5)
+        self.assertEqual((self.calls("claude"), self.calls("codex"), self.jobs(wait=False)), ([], [], []))
+
+    def test_only_a_few_relays_at_once(self):
+        folder = self.box / "cache" / "quota-relay" / "jobs"
+        folder.mkdir(parents=True)
+        for n in range(3):
+            (folder / ("%d.json" % n)).write_text(json.dumps({"id": str(n), "state": "running", "started": time.time(), "pid": os.getpid(),
+                                                              "from": "claude", "to": "codex", "prompt": "A"}))
+        out = self.tool("hand_off", project=str(self.repo), task="A", to="codex")
+        self.assertIn("already running", out["content"][0]["text"])
+        self.assertEqual(self.calls("codex"), [])
+
     def test_install_and_uninstall_leave_the_rest_alone(self):
         mine = {"type": "command", "command": "say hi"}
         start = {"model": "opus", "hooks": {"StopFailure": [{"hooks": [mine]}], "Stop": [{"hooks": [mine]}]}}
